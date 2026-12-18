@@ -30,8 +30,10 @@ $form.Controls.Add($label)
 function Update-Stats {
     $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
     $wr = if ($state.matches -gt 0) { ($state.wins / $state.matches) * 100 } else { 0 }
-    $text = "S40 ELITE MASTER ★$($state.stars)  •  $($wr.ToString('F2'))% WR ($($state.wins)/$($state.matches))"
-    Set-Content $obsFile $text -Encoding UTF8
+    $star = [char]0x2605
+    $dot  = [char]0x2022
+    $text = "S40 ELITE MASTER $star$($state.stars)  $dot  $($wr.ToString('F2'))% WR ($($state.wins)/$($state.matches))"
+    [System.IO.File]::WriteAllText($obsFile, $text, (New-Object System.Text.UTF8Encoding($false)))
     $label.Text = $text
 }
 
