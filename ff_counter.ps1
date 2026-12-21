@@ -5,14 +5,41 @@ $dir        = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 $stateFile  = Join-Path $dir "ff_stats.json"
 $obsFile    = Join-Path $dir "stats.txt"
 $cardBgFile = Join-Path $dir "card_bg.png"
-$cardFile   = Join-Path $dir "stats_card.png"
-$cardTmp    = Join-Path $dir "stats_card.tmp.png"
+$cardFile       = Join-Path $dir "stats_card.png"
+$cardTmp        = Join-Path $dir "stats_card.tmp.png"
 $inv        = [System.Globalization.CultureInfo]::InvariantCulture
+$todayStr   = (Get-Date).ToString("yyyy-MM-dd")
 
+# Load or initialize state
 if (Test-Path $stateFile) {
-    $state = Get-Content $stateFile -Raw | ConvertFrom-Json
+    $raw = Get-Content $stateFile -Raw | ConvertFrom-Json
+    $histList = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $raw.history) {
+        foreach ($h in $raw.history) { [void]$histList.Add([string]$h) }
+    }
+    $savedDate  = if ($null -ne $raw.today_date) { [string]$raw.today_date } else { $todayStr }
+    $savedToday = if ($null -ne $raw.today_matches) { [int]$raw.today_matches } else { 0 }
+    if ($savedDate -ne $todayStr) {
+        $savedToday = 0
+        $savedDate  = $todayStr
+    }
+    $state = [PSCustomObject]@{
+        wins          = [int]$raw.wins
+        matches       = [int]$raw.matches
+        stars         = [int]$raw.stars
+        today_matches = $savedToday
+        today_date    = $savedDate
+        history       = $histList
+    }
 } else {
-    $state = [PSCustomObject]@{ wins = 125; matches = 142; stars = 134 }
+    $state = [PSCustomObject]@{
+        wins          = 125
+        matches       = 142
+        stars         = 134
+        today_matches = 0
+        today_date    = $todayStr
+        history       = (New-Object System.Collections.Generic.List[string])
+    }
 }
 
 # Resolve condensed esports font cleanly
@@ -333,7 +360,7 @@ function Render-StatsCard([double]$wr) {
     $sfRight.LineAlignment = [System.Drawing.StringAlignment]::Center
 
     $wrText    = "$($wr.ToString('F2', $inv))%"
-    $todayText = [string]0
+    $todayText = [string]$state.today_matches
     $totalText = [string]$state.matches
 
     $rows = @(
@@ -378,10 +405,10 @@ function Render-StatsCard([double]$wr) {
     $bmp.Dispose()
 }
 
-# Build WinForms Counter UI with live card preview
+# Build WinForms Counter UI
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "FF Stat Counter"
-$form.Size = New-Object System.Drawing.Size(320, 385)
+$form.Size = New-Object System.Drawing.Size(320, 584)
 $form.TopMost = $true
 $form.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#18181b")
 $form.ForeColor = [System.Drawing.Color]::White
@@ -389,34 +416,235 @@ $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox = $false
 $form.StartPosition = "CenterScreen"
 
+# Live card preview (loaded from memory so stats_card.png is never locked)
 $preview = New-Object System.Windows.Forms.PictureBox
 $preview.Location = New-Object System.Drawing.Point(22, 12)
 $preview.Size = New-Object System.Drawing.Size(260, 260)
 $preview.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+$preview.BorderStyle = [System.Windows.Forms.BorderStyle]::None
 $form.Controls.Add($preview)
 
-function New-Btn($text, $x, $w, $bg, $fg, $action) {
+function New-Btn($text, $x, $y, $w, $h, $bg, $fg, $action) {
     $btn = New-Object System.Windows.Forms.Button
     $btn.Text = $text
-    $btn.Location = New-Object System.Drawing.Point($x, 286)
-    $btn.Size = New-Object System.Drawing.Size($w, 34)
+    $btn.Location = New-Object System.Drawing.Point($x, $y)
+    $btn.Size = New-Object System.Drawing.Size($w, $h)
     $btn.BackColor = [System.Drawing.ColorTranslator]::FromHtml($bg)
     $btn.ForeColor = [System.Drawing.ColorTranslator]::FromHtml($fg)
     $btn.FlatStyle = "Flat"
     $btn.FlatAppearance.BorderSize = 0
+    $btn.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+    $btn.Cursor = [System.Windows.Forms.Cursors]::Hand
     $btn.Add_Click($action)
     $form.Controls.Add($btn)
+    return $btn
+}
+
+# Action buttons (2x2 grid)
+$btnWin = New-Btn "+1 Win" 22 284 126 36 "#22c55e" "#052e16" {
+    Ensure-Today
+    $state.wins++
+    $state.matches++
+    $state.today_matches++
+    $state.stars++
+    [void]$state.history.Add("win")
+    Update-Stats
+}
+
+$btnLoss = New-Btn "+1 Loss" 156 284 126 36 "#ef4444" "#ffffff" {
+    Ensure-Today
+    $state.matches++
+    $state.today_matches++
+    $delta = if ($state.stars -gt 0) { 1 } else { 0 }
+    $state.stars = [Math]::Max(0, $state.stars - $delta)
+    [void]$state.history.Add("loss:$delta")
+    Update-Stats
+}
+
+$btnProtect = New-Btn "Loss (Protect)" 22 328 126 36 "#f59e0b" "#1c1917" {
+    Ensure-Today
+    $state.matches++
+    $state.today_matches++
+    # Protection point: star unchanged, winrate drops
+    [void]$state.history.Add("protect")
+    Update-Stats
+}
+
+$btnUndo = New-Btn "Undo" 156 328 126 36 "#3f3f46" "#ffffff" {
+    if ($state.history.Count -gt 0) {
+        $lastIdx = $state.history.Count - 1
+        $last = [string]$state.history[$lastIdx]
+        $state.history.RemoveAt($lastIdx)
+        if ($last -eq "win") {
+            $state.wins          = [Math]::Max(0, $state.wins - 1)
+            $state.matches       = [Math]::Max(0, $state.matches - 1)
+            $state.today_matches = [Math]::Max(0, $state.today_matches - 1)
+            $state.stars         = [Math]::Max(0, $state.stars - 1)
+        } elseif ($last.StartsWith("loss:")) {
+            $delta = [int]($last.Split(":")[1])
+            $state.matches       = [Math]::Max(0, $state.matches - 1)
+            $state.today_matches = [Math]::Max(0, $state.today_matches - 1)
+            $state.stars        += $delta
+        } elseif ($last -eq "protect") {
+            $state.matches       = [Math]::Max(0, $state.matches - 1)
+            $state.today_matches = [Math]::Max(0, $state.today_matches - 1)
+        }
+        Update-Stats
+    }
+}
+
+# Compact manual Stars, Games Today, Wins, and Total rows
+$lblStar = New-Object System.Windows.Forms.Label
+$lblStar.Text = "Stars:"
+$lblStar.Location = New-Object System.Drawing.Point(22, 380)
+$lblStar.Size = New-Object System.Drawing.Size(46, 24)
+$lblStar.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#d4d4d8")
+$lblStar.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$lblStar.TextAlign = "MiddleLeft"
+$form.Controls.Add($lblStar)
+
+$numStar = New-Object System.Windows.Forms.NumericUpDown
+$numStar.Location = New-Object System.Drawing.Point(70, 380)
+$numStar.Size = New-Object System.Drawing.Size(72, 24)
+$numStar.Minimum = 0
+$numStar.Maximum = 99999
+$numStar.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#27272a")
+$numStar.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#facc15")
+$numStar.BorderStyle = "FixedSingle"
+$numStar.Value = [Math]::Min(99999, [Math]::Max(0, $state.stars))
+$form.Controls.Add($numStar)
+
+[void](New-Btn "Set" 148 379 52 25 "#52525b" "#ffffff" {
+    $state.stars = [int]$numStar.Value
+    Update-Stats
+})
+
+$lblToday = New-Object System.Windows.Forms.Label
+$lblToday.Text = "Today:"
+$lblToday.Location = New-Object System.Drawing.Point(22, 412)
+$lblToday.Size = New-Object System.Drawing.Size(46, 24)
+$lblToday.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#d4d4d8")
+$lblToday.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$lblToday.TextAlign = "MiddleLeft"
+$form.Controls.Add($lblToday)
+
+$numToday = New-Object System.Windows.Forms.NumericUpDown
+$numToday.Location = New-Object System.Drawing.Point(70, 412)
+$numToday.Size = New-Object System.Drawing.Size(72, 24)
+$numToday.Minimum = 0
+$numToday.Maximum = 99999
+$numToday.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#27272a")
+$numToday.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#facc15")
+$numToday.BorderStyle = "FixedSingle"
+$numToday.Value = [Math]::Min(99999, [Math]::Max(0, $state.today_matches))
+$form.Controls.Add($numToday)
+
+$btnSetToday = New-Btn "Set" 148 411 52 25 "#52525b" "#ffffff" {
+    $state.today_matches = [int]$numToday.Value
+    $state.today_date = (Get-Date).ToString("yyyy-MM-dd")
+    Update-Stats
+}
+
+[void](New-Btn "Reset" 206 411 76 25 "#27272a" "#d4d4d8" {
+    $state.today_matches = 0
+    $state.today_date = (Get-Date).ToString("yyyy-MM-dd")
+    Update-Stats
+})
+
+$lblWins = New-Object System.Windows.Forms.Label
+$lblWins.Text = "Wins:"
+$lblWins.Location = New-Object System.Drawing.Point(22, 444)
+$lblWins.Size = New-Object System.Drawing.Size(46, 24)
+$lblWins.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#d4d4d8")
+$lblWins.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$lblWins.TextAlign = "MiddleLeft"
+$form.Controls.Add($lblWins)
+
+$numWins = New-Object System.Windows.Forms.NumericUpDown
+$numWins.Location = New-Object System.Drawing.Point(70, 444)
+$numWins.Size = New-Object System.Drawing.Size(72, 24)
+$numWins.Minimum = 0
+$numWins.Maximum = 99999
+$numWins.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#27272a")
+$numWins.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#facc15")
+$numWins.BorderStyle = "FixedSingle"
+$numWins.Value = [Math]::Min(99999, [Math]::Max(0, $state.wins))
+$form.Controls.Add($numWins)
+
+$btnSetWins = New-Btn "Set" 148 443 52 25 "#52525b" "#ffffff" {
+    $state.wins = [int]$numWins.Value
+    if ($state.wins -gt $state.matches) {
+        $state.matches = $state.wins
+    }
+    Update-Stats
+}
+
+$lblTotal = New-Object System.Windows.Forms.Label
+$lblTotal.Text = "Total:"
+$lblTotal.Location = New-Object System.Drawing.Point(22, 476)
+$lblTotal.Size = New-Object System.Drawing.Size(46, 24)
+$lblTotal.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#d4d4d8")
+$lblTotal.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$lblTotal.TextAlign = "MiddleLeft"
+$form.Controls.Add($lblTotal)
+
+$numTotal = New-Object System.Windows.Forms.NumericUpDown
+$numTotal.Location = New-Object System.Drawing.Point(70, 476)
+$numTotal.Size = New-Object System.Drawing.Size(72, 24)
+$numTotal.Minimum = 0
+$numTotal.Maximum = 99999
+$numTotal.BackColor = [System.Drawing.ColorTranslator]::FromHtml("#27272a")
+$numTotal.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#facc15")
+$numTotal.BorderStyle = "FixedSingle"
+$numTotal.Value = [Math]::Min(99999, [Math]::Max(0, $state.matches))
+$form.Controls.Add($numTotal)
+
+$btnSetTotal = New-Btn "Set" 148 475 52 25 "#52525b" "#ffffff" {
+    $state.matches = [int]$numTotal.Value
+    if ($state.matches -lt $state.wins) {
+        $state.wins = $state.matches
+    }
+    Update-Stats
+}
+
+# Status line
+$lblStatus = New-Object System.Windows.Forms.Label
+$lblStatus.Location = New-Object System.Drawing.Point(22, 512)
+$lblStatus.Size = New-Object System.Drawing.Size(260, 22)
+$lblStatus.ForeColor = [System.Drawing.ColorTranslator]::FromHtml("#a1a1aa")
+$lblStatus.Font = New-Object System.Drawing.Font("Segoe UI", 8)
+$lblStatus.TextAlign = "MiddleCenter"
+$form.Controls.Add($lblStatus)
+
+function Ensure-Today {
+    $now = (Get-Date).ToString("yyyy-MM-dd")
+    if ($state.today_date -ne $now) {
+        $state.today_date = $now
+        $state.today_matches = 0
+    }
 }
 
 function Update-Stats {
-    $json = $state | ConvertTo-Json
+    $saveObj = [PSCustomObject]@{
+        wins          = $state.wins
+        matches       = $state.matches
+        stars         = $state.stars
+        today_matches = $state.today_matches
+        today_date    = $state.today_date
+        history       = @($state.history)
+    }
+    $json = $saveObj | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText($stateFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+
     $wr = if ($state.matches -gt 0) { ($state.wins / $state.matches) * 100.0 } else { 0.0 }
     $star = [char]0x2605
     $dot  = [char]0x2022
-    $text = "S40 ELITE MASTER $star$($state.stars)  $dot  $($wr.ToString('F2', $inv))% WR ($($state.wins)/$($state.matches))"
+    $text = "S40 ELITE MASTER $star$($state.stars)  $dot  $($wr.ToString('F2', $inv))% WR  $dot  Today $($state.today_matches)  $dot  Total $($state.matches)"
     [System.IO.File]::WriteAllText($obsFile, $text, (New-Object System.Text.UTF8Encoding($false)))
+
     Render-StatsCard $wr
+
+    # Update preview without locking stats_card.png
     if (Test-Path $cardFile) {
         $bytes = [System.IO.File]::ReadAllBytes($cardFile)
         $ms = New-Object System.IO.MemoryStream(,$bytes)
@@ -426,21 +654,18 @@ function Update-Stats {
         if ($null -ne $oldImg) { $oldImg.Dispose() }
         $ms.Dispose()
     }
-}
 
-New-Btn "+1 Win" 22 82 "#22c55e" "#052e16" {
-    $state.wins++; $state.matches++; $state.stars++
-    Update-Stats
-}
-New-Btn "+1 Loss" 111 82 "#ef4444" "#ffffff" {
-    $state.matches++; $state.stars = [Math]::Max(0, $state.stars - 1)
-    Update-Stats
-}
-New-Btn "Undo Win" 200 82 "#3f3f46" "#ffffff" {
-    if ($state.wins -gt 0 -and $state.matches -gt 0) {
-        $state.wins--; $state.matches--; $state.stars = [Math]::Max(0, $state.stars - 1)
-        Update-Stats
+    $numStar.Value = [Math]::Min(99999, [Math]::Max(0, $state.stars))
+    $numToday.Value = [Math]::Min(99999, [Math]::Max(0, $state.today_matches))
+    $numWins.Value = [Math]::Min(99999, [Math]::Max(0, $state.wins))
+    $numTotal.Value = [Math]::Min(99999, [Math]::Max(0, $state.matches))
+    $btnUndo.Enabled = ($state.history.Count -gt 0)
+    $btnUndo.BackColor = if ($btnUndo.Enabled) {
+        [System.Drawing.ColorTranslator]::FromHtml("#3f3f46")
+    } else {
+        [System.Drawing.ColorTranslator]::FromHtml("#27272a")
     }
+    $lblStatus.Text = "Saved stats_card.png  |  W:$($state.wins) / Total:$($state.matches)"
 }
 
 Update-Stats
