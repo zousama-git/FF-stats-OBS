@@ -7,6 +7,10 @@ $obsFile    = Join-Path $dir "stats.txt"
 $cardBgFile = Join-Path $dir "card_bg.png"
 $cardFile       = Join-Path $dir "stats_card.png"
 $cardTmp        = Join-Path $dir "stats_card.tmp.png"
+$rankFile       = Join-Path $dir "stats_rank.png"
+$rankTmp        = Join-Path $dir "stats_rank.tmp.png"
+$detailsFile    = Join-Path $dir "stats_details.png"
+$detailsTmp     = Join-Path $dir "stats_details.tmp.png"
 $inv        = [System.Globalization.CultureInfo]::InvariantCulture
 $todayStr   = (Get-Date).ToString("yyyy-MM-dd")
 
@@ -33,9 +37,9 @@ if (Test-Path $stateFile) {
     }
 } else {
     $state = [PSCustomObject]@{
-        wins          = 125
-        matches       = 142
-        stars         = 134
+        wins          = 0
+        matches       = 0
+        stars         = 0
         today_matches = 0
         today_date    = $todayStr
         history       = (New-Object System.Collections.Generic.List[string])
@@ -285,6 +289,19 @@ function Save-PngAtomic([System.Drawing.Bitmap]$image, [string]$tmpPath, [string
     }
 }
 
+function Save-CardCrop([System.Drawing.Bitmap]$src, [int]$x, [int]$y, [int]$w, [int]$h, [string]$tmpPath, [string]$destPath) {
+    $crop = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $cg = [System.Drawing.Graphics]::FromImage($crop)
+    $cg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $cg.PixelOffsetMode   = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $srcRect = New-Object System.Drawing.Rectangle($x, $y, $w, $h)
+    $dstRect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
+    $cg.DrawImage($src, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+    $cg.Dispose()
+    Save-PngAtomic $crop $tmpPath $destPath
+    $crop.Dispose()
+}
+
 function Render-StatsCard([double]$wr) {
     $W = 540
     $H = 540
@@ -400,8 +417,10 @@ function Render-StatsCard([double]$wr) {
     $sfRight.Dispose()
     $g.Dispose()
 
-    # Atomic save full card PNG
+    # Atomic save full card + two split sections (crop excludes divider line & right gold strip)
     Save-PngAtomic $bmp $cardTmp $cardFile
+    Save-CardCrop $bmp 0 0   534 268 $rankTmp $rankFile
+    Save-CardCrop $bmp 0 272 534 268 $detailsTmp $detailsFile
     $bmp.Dispose()
 }
 
@@ -665,7 +684,7 @@ function Update-Stats {
     } else {
         [System.Drawing.ColorTranslator]::FromHtml("#27272a")
     }
-    $lblStatus.Text = "Saved stats_card.png  |  W:$($state.wins) / Total:$($state.matches)"
+    $lblStatus.Text = "Saved rank & details PNGs  |  W:$($state.wins) / Total:$($state.matches)"
 }
 
 Update-Stats
